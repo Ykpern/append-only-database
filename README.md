@@ -1,12 +1,14 @@
 # Append-Only Database Engine
 
-[![Tests](https://github.com/Ykpern/append-only-database/actions/workflows/tests.yml/badge.svg)](https://github.com/Ykpern/append-only-database/actions/workflows/tests.yml)
-
 An append-only data journal makes state changes easy to replay, but grows when keys are overwritten repeatedly. The project demonstrates why compaction needs an equivalence check.
 
-## How it works
+[![Tests](https://github.com/Ykpern/append-only-database/actions/workflows/tests.yml/badge.svg)](https://github.com/Ykpern/append-only-database/actions/workflows/tests.yml)
+
+## The replay invariant is more important than size
 
 The database replays set/delete/get records against a local journal. The independent compactor keeps only the final live key-values, writes a compact sequence of put records and replays that sequence to verify equivalent final state.
+
+Compacting a history intentionally loses earlier values and deletions. Verify the live state after replay before replacing a journal; crash recovery and concurrent writers would require additional durability machinery.
 
 ### Journal replay and compaction
 
@@ -32,38 +34,21 @@ flowchart TD
     L --> M
 ```
 
-## Getting started
+### Source paths
 
-**Requirements:** Python 3.12 (CI version). The repository has no third-party package installation step.
+| Module | Responsibility | Code entry points |
+| --- | --- | --- |
+| [`log_database.py`](log_database.py) | Replay append-only events | `Database` |
+| [`database_replay.py`](database_replay.py) | Database state and journal report (scenario orchestration) | `base_run`, `run` |
+| [`log_compaction.py`](log_compaction.py) | Compact and verify snapshot | `replay`, `analyze` |
 
-```sh
-git clone https://github.com/Ykpern/append-only-database.git
-cd append-only-database
-```
+## Five operations, one live key
 
-Run the complete example without starting a server:
-
-```sh
-python report_cli.py --input examples/scenario.json --output report.json
-```
-
-For the interactive workbench, start the local service:
-
-```sh
-python server.py --port 8000
-```
-
-Visit <http://127.0.0.1:8000>. The page loads a sample scenario, lets you edit its JSON, sends it to the local workflow and displays the returned report. Use the export feature to save a JSON result.
-
-## Input and sample results
+The journal writes `a` twice, writes and removes `b`, then reads `a`. The final state is only `a: 2`. Compaction emits one live write and verifies that replay reconstructs that state.
 
 `operations` contains `put`, `delete` and `get` actions keyed by name, with values on put operations.
 
-| Field | Shape in the fixture |
-| --- | --- |
-| `operations` | array (5 items; object) |
-
-The shipped input in `examples/scenario.json` is reproduced below.
+Input from [`examples/scenario.json`](examples/scenario.json):
 
 ```json
 {
@@ -95,79 +80,42 @@ The shipped input in `examples/scenario.json` is reproduced below.
 }
 ```
 
-### What to look for in the report
-
-The values below come from an actual local run of the shipped fixture. Arrays and long objects are summarized where necessary; the full command output contains every field. Timings, random IDs or platform-dependent measurements can vary.
-
-| Result field | Meaning | Sample result |
+| Measurement | Result | Report field |
 | --- | --- | --- |
-| `state` | Reconstructed current state | `{"a": 2}` |
-| `engineering_analysis.compacted_writes` | Number of retained write records | `1` |
-| `engineering_analysis.equivalent` | Replay equivalence | `true` |
+| Reconstructed current state | `{"a": 2}` | `state` |
+| Number of retained write records | `1` | `engineering_analysis.compacted_writes` |
+| Replay equivalence | `true` | `engineering_analysis.equivalent` |
 
-The `engineering_analysis` section comes from `log_compaction.py`. It uses the assumptions described in the implementation notes above.
+## Reproduce the simulation
 
-### Experiment
+**Runtime:** Python 3.12; no external Python packages required.
+
+```sh
+git clone https://github.com/Ykpern/append-only-database.git
+cd append-only-database
+python report_cli.py --input examples/scenario.json --output report.json
+```
+
+The report prints to stdout; `--output` also saves JSON.
+
+## Explore a different input
 
 Write a key twice, delete another, and verify that compaction retains only the live final value.
 
-## Repository map
+## Model assumptions and limits
 
-| File or directory | Responsibility |
-| --- | --- |
-| [`log_database.py`](log_database.py) | Replay append-only events. |
-| [`database_replay.py`](database_replay.py) | Parse the current scenario and assemble the primary and independent reports. |
-| [`log_compaction.py`](log_compaction.py) | Compact and verify snapshot. |
-| [`examples/scenario.json`](examples/scenario.json) | Reproducible input used by the report and tests. |
-| `report_cli.py` | Offline JSON entry point, validation and optional atomic report output. |
-| `server.py` | Loopback HTTP API and static workbench assets. |
-| `client.py` | Local HTTP client with JSON responses and structured errors. |
-| `batch_runner.py` / `examples/batch.json` | Bounded concurrent execution and its runnable input. |
-| `dashboard/` | HTML, CSS and JavaScript for the scenario editor and report view. |
-| `test_*` | Standalone core tests plus scenario, analysis and integration verification. |
-| `.github/workflows/tests.yml` | CI commands for the repository. |
+This is not a transactional storage engine or crash-recovery guarantee; no indexes or concurrent process coordination are provided.
 
-## Local API and batch execution
+## Algorithm verification
 
-The service listens on loopback; it is for development rather than public deployment. While the server is running, the Python client can execute the same scenario through HTTP:
-
-```sh
-python client.py --port 8000 --input examples/scenario.json --output report.json
-```
-
-| Method | Endpoint | Behavior |
-| --- | --- | --- |
-| `GET` | `/api/info` | Project title and request-size metadata. |
-| `GET` | `/api/scenario` | Complete sample scenario. |
-| `POST` | `/api/run` | Accept one JSON scenario and return its report. |
-| `POST` | `/api/batch` | Accept `{ "items": [...], "workers": 2 }` and return ordered per-scenario results. |
-
-Example of an equivalent request in PowerShell (with the server running):
-
-```powershell
-curl.exe -s -H "Content-Type: application/json" --data-binary "@examples/scenario.json" http://127.0.0.1:8000/api/run
-```
-
-Run several scenarios locally without HTTP:
-
-```sh
-python batch_runner.py examples/batch.json --workers 2
-```
-
-Each batch entry includes a unique ID and a scenario object. The batch runner accepts up to sixteen scenarios and four workers, preserves input order, isolates invalid entries and includes a SHA-256 fingerprint of each successful input. No report is written unless an output path is explicitly requested.
-
-## Tests
-
-The scenario and `log_compaction.py` tests check sample-specific behavior, the merged report and preservation of the input. Server and client tests make real loopback HTTP requests; the batch tests cover bounded execution, order and failure isolation.
-
-A regression check from [`test_log_compaction.py`](test_log_compaction.py) pins the following sample expectations (excerpt):
+[`test_log_compaction.py`](test_log_compaction.py) checks the sample invariants, including:
 
 ```python
 self.assertTrue(report['equivalent'])
 self.assertEqual(report['compacted_writes'], 1)
 ```
 
-Run the same standalone test scripts configured in GitHub Actions:
+Commands in [GitHub Actions](.github/workflows/tests.yml):
 
 ```sh
 python test_log_database.py
@@ -178,6 +126,34 @@ python test_client.py
 python test_batch_runner.py
 ```
 
-## Scope and trade-offs
+<details>
+<summary>Interactive replay — optional local interfaces</summary>
 
-This is not a transactional storage engine or crash-recovery guarantee; no indexes or concurrent process coordination are provided.
+[`server.py`](server.py) and [`dashboard/`](dashboard/) provide the local editor:
+
+```sh
+python server.py --port 8000
+```
+
+Open <http://127.0.0.1:8000>; edit, run and export JSON.
+
+In another terminal, run the [client](client.py) or [batch runner](batch_runner.py):
+
+```sh
+python client.py --port 8000 --input examples/scenario.json --output report.json
+python batch_runner.py examples/batch.json --workers 2
+```
+
+- Read: `GET /api/info`, `GET /api/scenario`
+- Execute: `POST /api/run`, `POST /api/batch` (body: `{"items": [...], "workers": 2}`)
+- Batch: ID + scenario per entry; 16 items, 4 workers maximum. Ordered results, isolated failures, successful-input SHA-256 fingerprints.
+
+Raw HTTP request in PowerShell:
+
+```powershell
+curl.exe -s -H "Content-Type: application/json" --data-binary "@examples/scenario.json" http://127.0.0.1:8000/api/run
+```
+
+These interfaces bind to loopback for local experimentation.
+
+</details>
