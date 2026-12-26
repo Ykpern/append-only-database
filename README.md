@@ -8,20 +8,29 @@ An append-only data journal makes state changes easy to replay, but grows when k
 
 The database replays set/delete/get records against a local journal. The independent compactor keeps only the final live key-values, writes a compact sequence of put records and replays that sequence to verify equivalent final state.
 
+### Journal replay and compaction
+
+The independent compactor retains the final live state rather than the complete operation history and verifies that replaying the new snapshot recreates that state.
+
 ```mermaid
 flowchart TD
-    A["Ordered key-value operations"]
-    B["Replay append-only events"]
-    C["Compact and verify snapshot"]
-    D["Database state and journal report"]
-    A --> B
-    A --> C
-    B --> D
-    C --> D
-    D --> E["CLI or local HTTP response"]
+    A["Ordered key-value operations"] --> B{"Next operation?"}
+    B -->|Yes| C{"Operation type"}
+    C -->|Put| D["Set or overwrite key"]
+    C -->|Delete| E["Remove key"]
+    C -->|Get| F["Record read result"]
+    D --> B
+    E --> B
+    F --> B
+    B -->|No| G["Snapshot final live key-value state"]
+    G --> H["Create one put record per live key"]
+    H --> I["Replay compacted snapshot"]
+    I --> J{"Rebuilt state equals final state?"}
+    J -->|Yes| K["Mark equivalent"]
+    J -->|No| L["Mark not equivalent"]
+    K --> M["Write-count and compaction report"]
+    L --> M
 ```
-
-The two branches use the same input. `log_compaction.py` contributes its own findings to the report assembled by `database_replay.py`, so the results can be inspected side by side.
 
 ## Getting started
 
