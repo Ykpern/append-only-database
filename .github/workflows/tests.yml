@@ -16,3 +16,4 @@ jobs:
       - run: python test_log_compaction.py
       - run: python test_client.py
       - run: python test_batch_runner.py
+      - run: python test_durable_journal.py

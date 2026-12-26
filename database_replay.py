@@ -15,6 +15,8 @@ def base_run(data):
                 db.delete(op['key'])
             elif op['type'] == 'get':
                 reads.append({'key': op['key'], 'value': db.get(op['key'])})
+            elif op['type'] == 'batch':
+                db.transaction(op['operations'])
             else:
                 raise ValueError('Unknown operation')
         restored = Database(source)
@@ -22,7 +24,10 @@ def base_run(data):
         compact = Database(dest)
         for k, v in sorted(restored.index.items()):
             compact.put(k, v)
-        return {'reads': reads, 'state': restored.index, 'journal_entries': len(source.read_text().splitlines()) if source.exists() else 0, 'compact_entries': len(compact.index), 'verified': Database(dest).index == restored.index}
+        report={'reads': reads, 'state': restored.index, 'journal_entries': restored.sequence, 'compact_entries': len(compact.index), 'verified': Database(dest).index == restored.index}
+        if data.get('compact_in_place'):
+            report['durable_compaction']=restored.compact()
+        return report
 
 
 from log_compaction import analyze as engineering_analysis

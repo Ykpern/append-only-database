@@ -4,7 +4,14 @@ def replay(operations):
     state={}
     reads=[]
     for row in operations:
-        kind,key=row["type"],row["key"]
+        kind=row["type"]
+        if kind=="batch":
+            from log_database import validate_operations
+            for op in validate_operations(row['operations']):
+                if op['type']=='put': state[op['key']]=op['value']
+                else: state.pop(op['key'],None)
+            continue
+        key=row["key"]
         if kind=="put": state[key]=row["value"]
         elif kind=="delete": state.pop(key,None)
         elif kind=="get": reads.append({"key":key,"value":state.get(key)})

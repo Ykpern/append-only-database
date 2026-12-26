@@ -42,6 +42,30 @@ flowchart TD
 | [`database_replay.py`](database_replay.py) | Database state and journal report (scenario orchestration) | `base_run`, `run` |
 | [`log_compaction.py`](log_compaction.py) | Compact and verify snapshot | `replay`, `analyze` |
 
+## Checksummed transactions and controlled recovery
+
+[`log_database.py`](log_database.py) now writes a versioned, sequenced JSONL frame containing the complete mutation batch and SHA-256 of its canonical body. `Database.transaction()` validates every operation before writing any bytes; it flushes and synchronizes the frame before updating the in-memory index. Existing one-operation JSON lines are still readable and are counted in the sequence.
+
+```python
+from log_database import Database
+
+db = Database("example.journal")
+db.transaction([
+    {"type": "put", "key": "a", "value": 1},
+    {"type": "put", "key": "b", "value": 2},
+])
+db.delete("b")
+print(db.compact())
+```
+
+Reopening verifies completed frames and their sequence. A missing final newline is rejected by default. `Database(path, recover_tail=True)` explicitly truncates only the incomplete final frame; a complete frame with a bad checksum or invalid sequence is always rejected. Compaction stages a live-state journal in the same directory, verifies replay, then replaces the original file.
+
+```sh
+python report_cli.py --input examples/transactions.json
+```
+
+The [transaction fixture](examples/transactions.json) includes an atomic two-operation batch, a replacement and a deletion. The report has three journal frames before compaction and one afterward, with `verified: true` and live state `{"a": 3}`. Each new frame is limited to 4 MiB. The tests cover invalid transactions, legacy replay, torn tails, corruption and appending after compaction.
+
 ## Five operations, one live key
 
 The journal writes `a` twice, writes and removes `b`, then reads `a`. The final state is only `a: 2`. Compaction emits one live write and verifies that replay reconstructs that state.
@@ -96,7 +120,7 @@ cd append-only-database
 python report_cli.py --input examples/scenario.json --output report.json
 ```
 
-The report prints to stdout; `--output` also saves JSON.
+The report prints UTF-8 JSON; `--output` also saves it.
 
 ## Explore a different input
 
@@ -104,7 +128,7 @@ Write a key twice, delete another, and verify that compaction retains only the l
 
 ## Model assumptions and limits
 
-This is not a transactional storage engine or crash-recovery guarantee; no indexes or concurrent process coordination are provided.
+This is a single-writer local journal with atomic batch framing and explicit tail recovery, not a general ACID database. There are no concurrent-writer locks, indexes, replication or guarantees against every power-loss or filesystem failure. The hash is not authentication.
 
 ## Algorithm verification
 
@@ -124,6 +148,7 @@ python test_server.py
 python test_log_compaction.py
 python test_client.py
 python test_batch_runner.py
+python test_durable_journal.py
 ```
 
 <details>
@@ -145,7 +170,7 @@ python batch_runner.py examples/batch.json --workers 2
 ```
 
 - Read: `GET /api/info`, `GET /api/scenario`
-- Execute: `POST /api/run`, `POST /api/batch` (body: `{"items": [...], "workers": 2}`)
+- Execute: `POST /api/run`, `POST /api/batch` (body: `{"items": [...], "workers": 2}`). POST request bodies are limited to 256 KiB, with a five-second socket read timeout.
 - Batch: ID + scenario per entry; 16 items, 4 workers maximum. Ordered results, isolated failures, successful-input SHA-256 fingerprints.
 
 Raw HTTP request in PowerShell:
