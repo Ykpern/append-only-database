@@ -1,0 +1,27 @@
+{
+  "operations": [
+    {
+      "type": "put",
+      "key": "a",
+      "value": 1
+    },
+    {
+      "type": "put",
+      "key": "a",
+      "value": 2
+    },
+    {
+      "type": "put",
+      "key": "b",
+      "value": 3
+    },
+    {
+      "type": "delete",
+      "key": "b"
+    },
+    {
+      "type": "get",
+      "key": "a"
+    }
+  ]
+}
